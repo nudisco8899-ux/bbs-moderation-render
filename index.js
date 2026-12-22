@@ -25,6 +25,8 @@ const MODERATION_MODE = process.env.MODERATION_MODE || 'SEMI';
 const BOARD_URL = process.env.BOARD_URL || 'http://localhost:8000/board/';
 const ADMIN_CGI_URL = process.env.ADMIN_CGI_URL || '';
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '';
+// 通知に載せる管理者ページ（未設定なら掲示板と同じ場所の admin.cgi）
+const ADMIN_PAGE_URL = ADMIN_CGI_URL || new URL('admin.cgi', BOARD_URL).href;
 
 const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
 const TELEGRAM_CHAT_ID = process.env.TELEGRAM_CHAT_ID || '';
@@ -40,41 +42,37 @@ const DETECT_URL = (process.env.DETECT_URL || '1') === '1';
 const DETECT_SNS_INVITE = (process.env.DETECT_SNS_INVITE || '1') === '1';
 
 const EMAIL_PATTERN = /[\w.+-]+@[\w-]+\.[\w.-]+/;
-const URL_PATTERN = /(https?:\/\/|www\.)[\w./?#%&=+~:;@-]+/gi;
+const URL_PATTERN = /(https?:\/\/|www\.)[\w./?#%&=+~:;@-]+/i;
 
 // SNS/外部チャットへの誘導文言検出
 const SNS_PATTERN = /(LINE|ライン|Line|Telegram|テレグラム|カカオ|KakaoTalk|Kakao|Skype|スカイプ|Instagram|インスタ|Twitter|ツイッター|DM|ディーエム|WhatsApp|Discord|ディスコード)/i;
-const INVITE_PATTERN = /(交換し|教えて|やってます|やってる|連絡して|追加して|友達に|登録して|招待|アド(レス)?教え|(LINE|ライン|Line|Telegram|テレグラム|カカオ|Kakao|Skype|スカイプ|Instagram|インスタ|Twitter|ツイッター|DM|WhatsApp|Discord|ディスコード)\s*(の)?\s*ID)/i;
-
 const ID_PATTERN = /[a-zA-Z0-9]{4,}/;
 
 // 店員/スタッフへの言及を検出(キーワード即検知用)
 const STAFF_PATTERN = /(店員|スタッフ)/;
 
+// 戻り値: 'id'（SNS名＋ID風文字列 = 固定ルールで即通知）
+//        'mention'（SNS名の言及のみ = AIが文脈で判断）
+//        null（SNS名なし）
 function detectSNSInvite(text) {
-    const sentences = text.split(/[。！？\n]/).map(s => s.trim()).filter(Boolean);
+  const sentences = text.split(/[。！？\n]/).map(s => s.trim()).filter(Boolean);
+  let result = null;
 
   for (let i = 0; i < sentences.length; i++) {
-        const s = sentences[i];
-        if (!SNS_PATTERN.test(s)) continue;
+    const s = sentences[i];
+    if (!SNS_PATTERN.test(s)) continue;
 
-      // 条件1: 既存の勧誘語マッチ(同一文)
-      if (INVITE_PATTERN.test(s)) return true;
+    // SNS名と同じ文にID風文字列がある
+    if (ID_PATTERN.test(s.replace(SNS_PATTERN, ''))) return 'id';
 
-      // 条件2: SNS名のみの行の直後にID風文字列の行がある(改行で分離されたパターン)
-      const next = sentences[i + 1];
-        if (next && ID_PATTERN.test(next) && !SNS_PATTERN.test(next)) return true;
+    // SNS名の直後の行にID風文字列がある(改行で分離されたパターン)
+    const next = sentences[i + 1];
+    if (next && ID_PATTERN.test(next) && !SNS_PATTERN.test(next)) return 'id';
 
-      // 条件3: 同一行内にSNS名+ID風文字列が混在
-      const withoutSnsName = s.replace(SNS_PATTERN, '');
-        if (ID_PATTERN.test(withoutSnsName)) return true;
-
-      // 条件4: SNS名の言及があるだけで、勧誘語やID風文字列が伴わない場合も検知
-      // (この掲示板ではSNS名の単独言及自体が誘導目的である実態が多いため)
-      return true;
+    result = 'mention';
   }
 
-  return false;
+  return result;
 }
 
 const STATE_FILE = process.env.STATE_FILE || 'seen_posts.json';
@@ -428,7 +426,7 @@ function findViolations(text) {
   }
 
   // Check SNS invite
-  if (DETECT_SNS_INVITE && detectSNSInvite(text)) {
+  if (DETECT_SNS_INVITE && detectSNSInvite(text) === 'id') {
         reasons.push('SNS誘導文言');
   }
 
@@ -633,6 +631,14 @@ async function classifyPost(postId, title, body, name, violations) {
     4. **要望** - 機能リクエスト、改善案、フィードバック
     5. **通常** - 上記に該当しない投稿。自己紹介・募集・来店予告・建設的な質問・意見・雑談など
 
+    【SNS名が出てくる投稿の判定】
+    LINE・インスタ等のSNS名が出ただけでは「違反」ではありません。文脈で判断してください。
+    - 「違反」: 読み手に外部サービスでの連絡を呼びかけている
+      （例:「ライン交換しよう」「DMください」「インスタ見て」）
+    - 「通常」: 過去の出来事の回想や、以前会った相手への呼びかけで、
+      連絡先の掲載も交換の依頼もしていない
+      （例:「あの時ライン交換していればよかった。返信あればうれしいです」）
+
     【数字表記についての重要な注意】
     この掲示板では、投稿者が自分の身長・体重・年齢・サイズを数字で書く慣習があります。
     例: 「179.70.31」「1746728」「167 66 38」「178.62 28.P18」
@@ -751,6 +757,7 @@ async function checkBoard() {
 
       const detected = findViolations(post.text);
         const staffMentioned = STAFF_PATTERN.test(post.text);
+      const snsMentioned = DETECT_SNS_INVITE && detectSNSInvite(post.text) === 'mention';
 
       if (!detected || detected.length === 0) {
               let aiResult = null;
@@ -795,6 +802,25 @@ async function checkBoard() {
                     continue;
           }
 
+          // SNS名の言及があるのにAIが判定できない場合は、見逃さないよう通知する
+          if (snsMentioned && !aiResult?.classification) {
+            detectedCount++;
+            const msg =
+              `【SNS名の言及を検知（AI判定なし）】\n` +
+              `記事番号: No.${postId}\n` +
+              `投稿者: ${post.name}\n` +
+              `タイトル: ${post.title}\n` +
+              `本文一部: ${post.body.substring(0, 200)}\n` +
+              `削除はこちら: ${ADMIN_PAGE_URL}`;
+
+            if (await sendTelegramNotification(msg)) {
+              newlySeen.add(postId);
+            } else {
+              logger.warning(`No.${postId} notification failed - will retry next run`);
+            }
+            continue;
+          }
+
           if (aiResult && aiResult.classification && aiResult.confidence !== null) {
                     // Notify for "要望" (requests), "ネガティブ" (complaints), and "誹謗中傷" (defamation/insults)
                 if (
@@ -817,8 +843,9 @@ async function checkBoard() {
                                           `記事番号: No.${postId}\n` +
                                           `投稿者: ${post.name}\n` +
                                           `タイトル: ${post.title}\n` +
-                                          `本文一部: ${post.body.substring(0, 100)}\n\n` +
-                                          `AI評価: ${aiResult.classification} (信度: ${aiResult.confidence}%)`;
+                                          `本文一部: ${post.body.substring(0, snsMentioned ? 200 : 100)}\n\n` +
+                                          `AI評価: ${aiResult.classification} (信度: ${aiResult.confidence}%)` +
+                                          (aiResult.classification === '違反' ? `\n削除はこちら: ${ADMIN_PAGE_URL}` : '');
 
                       if (await sendTelegramNotification(msg, postId)) {
                                     newlySeen.add(postId);
@@ -845,7 +872,7 @@ async function checkBoard() {
           newlySeen.add(postId);
       } else {
               // SEMI mode - notify via Telegram
-          const deleteUrl = `${BOARD_URL}?del=${postId}`;
+          const deleteUrl = ADMIN_PAGE_URL;
               const msg =
                         `【掲示板モデレーション警告】\n` +
                         `記事番号: No.${postId}\n` +
