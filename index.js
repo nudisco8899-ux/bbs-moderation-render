@@ -618,7 +618,7 @@ async function classifyPost(postId, title, body, name, violations) {
   }
 
   const learningContext = getLearningContext();
-    const systemPrompt = `あなたは掲示板のモデレーターです。投稿を以下の5つに分類してください。
+    const systemPrompt = `あなたは掲示板のモデレーターです。投稿を以下の6つに分類してください。
 
     【この掲示板の前提】
     この掲示板は成人向けの出会い目的の掲示板です。来店予定の時刻、体型・身体的特徴、
@@ -631,9 +631,13 @@ async function classifyPost(postId, title, body, name, violations) {
     1. **違反** - 外部SNS・他サイトへの誘導、連絡先(メールアドレス・ID・URL)の掲載、
        商業目的の宣伝スパム、掲示板と無関係な荒らし投稿。この4種類に限定する
     2. **誹謗中傷** - 特定の個人・グループへの人格攻撃・侮辱・悪口。対象は店・スタッフに限らず、他の投稿者や第三者への中傷も含む
-    3. **ネガティブ** - 批判や苦情だが、誹謗中傷には該当せず、サービス改善の具体的な提案も含まないもの
-    4. **要望** - 機能リクエスト、改善案、フィードバック
-    5. **通常** - 上記に該当しない投稿。自己紹介・募集・来店予告・建設的な質問・意見・雑談など
+    3. **要確認** - 荒い言葉づかい、喧嘩腰、脅しや威圧と受け取れる言い方を含む投稿。
+       特定の相手がいなくても、募集や誘いの文であっても該当する
+       （例:「ゴラ！」「いっぺんやったろかゴラ」「ドツき合いでもかまへんど」）。
+       性的に露骨なだけで、言葉づかいが荒くない投稿は「通常」
+    4. **ネガティブ** - 批判や苦情だが、誹謗中傷には該当せず、サービス改善の具体的な提案も含まないもの
+    5. **要望** - 機能リクエスト、改善案、フィードバック
+    6. **通常** - 上記に該当しない投稿。自己紹介・募集・来店予告・建設的な質問・意見・雑談など
 
     【SNS名が出てくる投稿の判定】
     LINE・インスタ等のSNS名が出ただけでは「違反」ではありません。文脈で判断してください。
@@ -654,7 +658,7 @@ async function classifyPost(postId, title, body, name, violations) {
     【回答形式】
     以下のJSON（1行）で返してください:
     {
-      "classification": "違反" | "誹謗中傷" | "ネガティブ" | "要望" | "通常",
+      "classification": "違反" | "誹謗中傷" | "要確認" | "ネガティブ" | "要望" | "通常",
         "confidence": 0～100,
           "reason": "判定理由（20字以内）"
           }
@@ -831,6 +835,7 @@ async function checkBoard() {
                             aiResult.classification === '要望' ||
                             aiResult.classification === 'ネガティブ' ||
                             aiResult.classification === '誹謗中傷' ||
+                            aiResult.classification === '要確認' ||
                             aiResult.classification === '違反'
                           ) {
                             detectedCount++;
@@ -839,6 +844,8 @@ async function checkBoard() {
                                 ? '要望・フィードバック'
                                             : aiResult.classification === '誹謗中傷'
                                 ? '誹謗中傷・悪口'
+                                            : aiResult.classification === '要確認'
+                                ? '荒い言葉・威圧（要確認）'
                                             : aiResult.classification === '違反'
                                 ? '規約違反の疑い'
                                             : '苦情・批判';
