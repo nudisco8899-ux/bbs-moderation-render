@@ -2,6 +2,7 @@ import axios from 'axios';
 import * as cheerio from 'cheerio';
 import iconv from 'iconv-lite';
 import * as fs from 'fs';
+import crypto from 'crypto';
 import * as path from 'path';
 import * as dotenv from 'dotenv';
 import { Anthropic } from '@anthropic-ai/sdk';
@@ -76,6 +77,7 @@ function detectSNSInvite(text) {
 }
 
 const STATE_FILE = process.env.STATE_FILE || 'seen_posts.json';
+const HASH_FILE = process.env.HASH_FILE || 'seen_hashes.json';
 const BOARD_ENCODING = process.env.BOARD_ENCODING || 'cp932';
 const LOG_FILE = process.env.LOG_FILE || 'bbs_moderation.log';
 
@@ -400,6 +402,39 @@ function saveSeenIds(seenIds) {
     } catch (e) {
           logger.warning(`Failed to save seen posts: ${e.message}`);
     }
+}
+
+// 最新の投稿が削除されると、掲示板は同じ記事番号を次の投稿に使い回す。
+// 番号だけでは別の投稿を見逃すため、内容のハッシュも記録して見分ける。
+function loadSeenHashes() {
+    try {
+          return JSON.parse(fs.readFileSync(HASH_FILE, 'utf-8'));
+    } catch (e) {
+          if (e.code !== 'ENOENT') logger.warning(`Failed to load seen hashes: ${e.message}`);
+          return {};
+    }
+}
+
+function saveSeenHashes(hashes) {
+    try {
+          fs.writeFileSync(HASH_FILE, JSON.stringify(hashes), 'utf-8');
+    } catch (e) {
+          logger.warning(`Failed to save seen hashes: ${e.message}`);
+    }
+}
+
+const postHash = post => crypto.createHash('sha256').update(post.text).digest('hex').slice(0, 16);
+
+// 処理済みなら true。ハッシュ未記録の番号（導入前の投稿）は、AI判定の記録と
+// 本文が違えば使い回しとみなし、同じか記録がなければ処理済みとして扱う。
+function isSeen(post, seenIds, hashes, decisions) {
+    if (!seenIds.has(post.id)) return false;
+    if (!hashes[post.id]) {
+          const last = decisions.filter(d => String(d.post_id) === post.id).pop();
+          const text = `${post.title}\n${post.body}`.trim().substring(0, 200);
+          hashes[post.id] = last && last.post_text !== text ? 'reused' : postHash(post);
+    }
+    return hashes[post.id] === postHash(post);
 }
 
 // ============================================================
@@ -752,6 +787,8 @@ async function checkBoard() {
   logger.info(`Detected ${posts.length} posts.`);
 
   const seenIds = loadSeenIds();
+    const hashes = loadSeenHashes();
+    const decisions = await loadDecisions();
     const newlySeen = new Set();
     let detectedCount = 0;
     let aiCallCount = 0;
@@ -759,8 +796,11 @@ async function checkBoard() {
   for (const post of posts) {
         const postId = post.id;
 
-      if (seenIds.has(postId)) {
+      if (isSeen(post, seenIds, hashes, decisions)) {
               continue; // Skip already processed posts
+      }
+      if (seenIds.has(postId)) {
+              logger.info(`No.${postId} was reused by a new post - processing again`);
       }
 
       const detected = findViolations(post.text);
@@ -906,6 +946,10 @@ async function checkBoard() {
         seenIds.add(id);
   }
     saveSeenIds(seenIds);
+    for (const post of posts) {
+          if (newlySeen.has(post.id)) hashes[post.id] = postHash(post);
+    }
+    saveSeenHashes(hashes);
 
   logger.info(
         `Crawl completed. New: ${newlySeen.size} / Detected: ${detectedCount} / AI calls: ${aiCallCount} / Total processed: ${seenIds.size}`

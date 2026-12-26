@@ -7,5 +7,6 @@
 *.bak.*
 *.jsonl
 seen_posts.json
+seen_hashes.json
 reasontest.mjs
 telegram_offset.json
